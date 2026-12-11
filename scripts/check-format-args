@@ -277,6 +277,10 @@ def parse_format(fmt, direction):
         elif c in "oO":
             exps.append(("JSON_IN" if direction == "pack" else "JSON_OUT",
                          c, role))
+        elif c == "J":
+            # flux extension (src/common/libutil/jpack.h): a FLUID
+            exps.append(("FLUID" if direction == "pack" else "FLUID_PTR",
+                         c, role))
         else:
             err = "unknown format specifier '%s'" % c
             consumed = False
@@ -302,10 +306,13 @@ EXPECTED_DESC = {
     "STR_IN": "const char *", "STR_OUT": "const char **",
     "JSON_IN": "json_t *", "JSON_OUT": "json_t **",
     "INT_PTR": "int *", "LLONG_PTR": "json_int_t *", "DOUBLE_PTR": "double *",
+    "FLUID": "flux_jobid_t", "FLUID_PTR": "flux_jobid_t *",
     "LEN_INT": "int (length)", "LEN_SIZE": "size_t (length)",
     "LEN_INT_PTR": "int * (length)", "LEN_SIZE_PTR": "size_t * (length)",
 }
 SIZE_BASES = {"size_t", "unsigned long", "long", "ssize_t"}
+FLUID_BASES = {"flux_jobid_t", "fluid_t", "uint64_t",
+               "unsigned long long", "unsigned long long int"}
 
 
 def check_arg(kind, t, enum_types=None, const_val=None):
@@ -345,6 +352,16 @@ def check_arg(kind, t, enum_types=None, const_val=None):
             note = ("platform-dependent width ('long'/'size_t' is 32-bit on "
                     "ILP32); use int64_t/json_int_t")
         return False, note
+
+    # 'J' (jpack): the target is written as uint64_t, and on unpack
+    # temporarily holds a json_t *, so only an unsigned 64-bit type will do
+    if kind == "FLUID":
+        if const_val is not None:
+            return const_val >= 0, "negative FLUID constant"
+        return (depth == 0 and base in FLUID_BASES), ""
+
+    if kind == "FLUID_PTR":
+        return (depth == 1 and base in FLUID_BASES), ""
 
     if kind == "LEN_SIZE":
         if depth == 0 and base in SIZE_BASES:
