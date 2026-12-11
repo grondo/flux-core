@@ -76,6 +76,12 @@ class Message(WrapperPimpl):
         self.pimpl.set_topic(topic)
 
     @property
+    def userid(self):
+        userid = ffi.new("uint32_t [1]")
+        self.pimpl.get_userid(userid)
+        return userid[0]
+
+    @property
     def payload_str(self):
         string = ffi.new("char *[1]")
         if self.pimpl.has_payload():

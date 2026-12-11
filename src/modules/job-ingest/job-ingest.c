@@ -26,6 +26,7 @@
 #include "src/common/libutil/jpath.h"
 #include "src/common/libutil/errprintf.h"
 #include "src/common/libutil/parse_size.h"
+#include "src/common/libutil/xpack.h"
 #include "src/common/libjob/job_hash.h"
 #include "src/common/libfluxutil/conf_policy.h"
 #include "ccan/str/str.h"
@@ -280,7 +281,11 @@ static void batch_respond (struct batch *batch, struct batch_response *br)
             if (flux_respond_error (h, job->msg, EINVAL, errmsg) < 0)
                 flux_log_error (h, "batch_respond: flux_respond_error");
         }
-        else if (flux_respond_pack (h, job->msg, "{s:I}", "id", job->id) < 0)
+        else if (flux_respond_pack (h,
+                                    job->msg,
+                                    "{s:I s:J}",
+                                    "id", job->id,
+                                    "jobid", job->id) < 0)
             flux_log_error (h, "%s: flux_respond_pack", __FUNCTION__);
         job = zlist_next (batch->jobs);
     }
@@ -488,13 +493,14 @@ static int batch_add_job (struct batch *batch, struct job *job)
     jpath_del (job->jobspec, "attributes.system.environment");
     if (flux_kvs_txn_pack (batch->txn, 0, key, "O", job->jobspec) < 0)
         goto error;
-    if (!(jobentry = json_pack ("{s:I s:I s:i s:f s:i, s:O}",
-                                "id", job->id,
-                                "userid", (json_int_t) job->cred.userid,
-                                "urgency", job->urgency,
-                                "t_submit", get_timestamp_now (),
-                                "flags", job->flags,
-                                "jobspec", job->jobspec)))
+    if (!(jobentry = xpack ("{s:I s:J s:I s:i s:f s:i, s:O}",
+                            "id", job->id,
+                            "jobid", job->id,
+                            "userid", (json_int_t) job->cred.userid,
+                            "urgency", job->urgency,
+                            "t_submit", get_timestamp_now (),
+                            "flags", job->flags,
+                            "jobspec", job->jobspec)))
         goto nomem;
     if (json_array_append_new (batch->joblist, jobentry) < 0) {
         json_decref (jobentry);
