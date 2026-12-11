@@ -75,6 +75,8 @@ libutil_la_SOURCES = \
 	mn_wordlist.c \
 	fluid.c \
 	fluid.h \
+	jpack.c \
+	jpack.h \
 	aux.c \
 	aux.h \
 	fdutils.c \
