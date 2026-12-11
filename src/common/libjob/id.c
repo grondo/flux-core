@@ -12,6 +12,7 @@
 #include "config.h"
 #endif
 #include <ctype.h>
+#include <errno.h>
 #include <flux/core.h>
 
 #include "job.h"
@@ -100,6 +101,24 @@ int flux_job_id_encode (flux_jobid_t id,
         return -1;
     }
     return fluid_encode (buf, bufsz, id, t);
+}
+
+int flux_job_id_select (flux_jobid_t id,
+                        flux_jobid_t jobid,
+                        flux_jobid_t *result)
+{
+    if (!result) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (id == jobid
+        ? id == FLUX_JOBID_ANY
+        : id != FLUX_JOBID_ANY && jobid != FLUX_JOBID_ANY) {
+        errno = EPROTO;
+        return -1;
+    }
+    *result = jobid != FLUX_JOBID_ANY ? jobid : id;
+    return 0;
 }
 
 /*
