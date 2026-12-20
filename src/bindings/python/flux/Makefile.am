@@ -77,6 +77,7 @@ nobase_fluxpy_PYTHON = \
 	resource/list.py \
 	resource/status.py \
 	resource/journal.py \
+	resource/amend.py \
 	resourcecount.py \
 	hostlist.py \
 	idset.py \

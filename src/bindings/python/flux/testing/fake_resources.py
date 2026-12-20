@@ -19,16 +19,13 @@ resource module loads so the synthetic R is in place at broker startup.
 """
 
 import abc
-import importlib
 import json
-import os
 import subprocess
 import sys
 
 import flux
 import flux.kvs
 from flux.idset import IDset
-from flux.importer import import_path
 
 
 def _stderr_log(msg):
@@ -38,60 +35,6 @@ def _stderr_log(msg):
     output; tests pass a no-op to suppress noise.
     """
     print(msg, file=sys.stderr)
-
-
-def load_amender(spec):
-    """Resolve a TOML ``amend-r`` spec to a callable.
-
-    Two forms are supported:
-
-    * ``module.path:function_name`` — imports ``module.path`` and returns
-      its ``function_name`` attribute. Useful when the amender ships with
-      a Python package on PYTHONPATH (e.g. a Fluxion JGF helper).
-
-    * Anything without a ``:`` is treated as a filesystem path; the file
-      is loaded as a Python module and its ``amend`` callable is returned.
-      Useful for ad-hoc test amenders that don't warrant a package.
-
-    The returned callable should have signature ``amend(R, hwloc_xml=None) ->
-    R``. It is invoked from :meth:`FakeResources.amend_R` when set via the
-    ``amender`` constructor argument.
-
-    Raises :class:`RuntimeError` with a descriptive message on any failure
-    (file not found, import error, missing attribute), so configuration
-    mistakes surface clearly from the modprobe rc1 task rather than as a
-    generic ImportError.
-    """
-    if ":" in spec:
-        mod_name, fn_name = spec.split(":", 1)
-        try:
-            module = importlib.import_module(mod_name)
-        except ImportError as exc:
-            raise RuntimeError(
-                "[fake-resources] amend-r: failed to import "
-                f"module {mod_name!r}: {exc}"
-            )
-        if not hasattr(module, fn_name):
-            raise RuntimeError(
-                f"[fake-resources] amend-r: module {mod_name!r} "
-                f"has no attribute {fn_name!r}"
-            )
-        return getattr(module, fn_name)
-
-    # File-path form
-    path = os.path.expanduser(spec)
-    if not os.path.isfile(path):
-        raise RuntimeError(f"[fake-resources] amend-r: file not found: {path!r}")
-    try:
-        module = import_path(path)
-    except Exception as exc:
-        raise RuntimeError(f"[fake-resources] amend-r: failed to load {path!r}: {exc}")
-    if not hasattr(module, "amend"):
-        raise RuntimeError(
-            f"[fake-resources] amend-r: file {path!r} has no "
-            "'amend' callable at module scope"
-        )
-    return module.amend
 
 
 class FakeResources(abc.ABC):
@@ -121,7 +64,12 @@ class FakeResources(abc.ABC):
         # resolved here so the rc1 task and other callers can just
         # forward the TOML value without thinking about resolution.
         if isinstance(amender, str):
-            amender = load_amender(amender)
+            from flux.resource.amend import load_amender
+
+            try:
+                amender = load_amender(amender)
+            except RuntimeError as exc:
+                raise RuntimeError(f"[fake-resources] amend-r: {exc}") from exc
         self.amender = amender
 
     @property

@@ -26,10 +26,10 @@ import tempfile
 import unittest
 
 import subflux  # noqa: F401 — side-effect import wires PYTHONPATH
+from flux.resource.amend import load_amender
 from flux.testing.fake_resources import (
     FakeResources,
     InjectFakeResources,
-    load_amender,
     saturation_count,
 )
 
@@ -295,7 +295,7 @@ class TestConstructorAmender(unittest.TestCase):
 
 
 class TestLoadAmender(unittest.TestCase):
-    """load_amender() resolves a TOML amend-r spec to a callable.
+    """load_amender() resolves an amend-r spec to a callable.
     Two forms: ``module:function`` and a filesystem path with fallback to
     ``amend`` at module scope. Resolution errors raise RuntimeError with
     descriptive messages so the rc1 task can surface configuration mistakes
@@ -329,7 +329,6 @@ class TestLoadAmender(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             load_amender("no_such_module_xyz:fn")
         msg = str(ctx.exception)
-        self.assertIn("amend-r", msg)
         self.assertIn("no_such_module_xyz", msg)
 
     def test_module_function_missing_attribute_raises(self):
@@ -337,7 +336,6 @@ class TestLoadAmender(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             load_amender("os.path:no_such_function_xyz")
         msg = str(ctx.exception)
-        self.assertIn("amend-r", msg)
         self.assertIn("no_such_function_xyz", msg)
 
     def test_file_path_form_resolves(self):
@@ -357,7 +355,6 @@ class TestLoadAmender(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             load_amender("/no/such/path/amender.py")
         msg = str(ctx.exception).lower()
-        self.assertIn("amend-r", msg)
         self.assertIn("not found", msg)
 
     def test_file_without_amend_callable_raises(self):
@@ -368,7 +365,6 @@ class TestLoadAmender(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             load_amender(path)
         msg = str(ctx.exception)
-        self.assertIn("amend-r", msg)
         self.assertIn("amend", msg)
 
     def test_file_with_syntax_error_raises(self):
@@ -377,7 +373,7 @@ class TestLoadAmender(unittest.TestCase):
         path = self.write_amender("def amend(R, hwloc_xml=None\n    return R\n")
         with self.assertRaises(RuntimeError) as ctx:
             load_amender(path)
-        self.assertIn("amend-r", str(ctx.exception))
+        self.assertIn("failed to load", str(ctx.exception))
 
 
 class TestFakeResourcesIsAbstract(unittest.TestCase):

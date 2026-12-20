@@ -128,7 +128,7 @@ test_expect_success HAVE_LSTOPO \
 '
 
 # The amend-r TOML key accepts two forms (resolved by
-# flux.testing.fake_resources.load_amender):
+# flux.resource.amend.load_amender):
 #
 #   * a path to a Python file that defines an ``amend(R, hwloc_xml=None)``
 #     callable at module scope;
