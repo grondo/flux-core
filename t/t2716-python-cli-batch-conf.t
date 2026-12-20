@@ -119,6 +119,28 @@ test_expect_success 'flux-batch parse error in named config is caught' '
 	test_debug "cat named-parse-error.out" &&
 	grep 'conf=test:.*test.toml' named-parse-error.out
 '
+test_expect_success 'flux-batch --conf=treepool finds installed config' '
+	flux batch --conf=treepool -n1 --dry-run --wrap hostname \
+		>treepool.json &&
+	jq -e ".attributes.system.files[\"conf.json\"].data.modules.alternatives.sched == \"sched-simple\"" \
+		<treepool.json &&
+	jq -e ".attributes.system.files[\"conf.json\"].data.resource[\"amend-r\"] == \"flux.resource.TreePool:amend\"" \
+		<treepool.json
+'
+test_expect_success 'user config overrides installed config of same name' '
+	mkdir -p d4/flux/config &&
+	cat <<-EOF >d4/flux/config/treepool.toml &&
+	[resource]
+	noverify = true
+	EOF
+	XDG_CONFIG_HOME="$(pwd)/d4" \
+		flux batch --conf=treepool -n1 --dry-run --wrap hostname \
+		  >treepool-user.json &&
+	jq -e ".attributes.system.files[\"conf.json\"].data.resource.noverify" \
+		<treepool-user.json &&
+	jq -e ".attributes.system.files[\"conf.json\"].data.resource[\"amend-r\"] == null" \
+		<treepool-user.json
+'
 test_expect_success 'relative paths in XDG_CONFIG_DIRS are ignored' '
 	XDG_CONFIG_DIRS="d2:$(pwd)/d" \
 		flux batch --conf=test -n1 --dry-run --wrap hostname \

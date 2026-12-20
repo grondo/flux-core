@@ -215,4 +215,9 @@ test_expect_success 'resource.amend-r with fake resources and no XML fails' '
 	test_debug "cat fakenoxml.err" &&
 	grep "did not set R.scheduling" fakenoxml.err
 '
+test_expect_success 'installed treepool config selects TreePool' '
+	flux alloc -N1 --conf=treepool flux dmesg -H >treepool.dmesg &&
+	test_debug "cat treepool.dmesg" &&
+	grep "pool-class=TreePool" treepool.dmesg
+'
 test_done
