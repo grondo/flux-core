@@ -419,7 +419,8 @@ Watch the resource journal, which is described in RFC 44.
 
   Wait for the specified event to be posted, print it, then quit.
   The current set of valid events events is *restart*, *resource-define*,
-  *online*, *offline*, *drain*, *undrain*, *torpid*, and *lively*.
+  *resource-amend*, *online*, *offline*, *drain*, *undrain*, *torpid*,
+  and *lively*.
 
 .. option:: -m, --match-context=KEY=VAL
 
@@ -610,6 +611,11 @@ a Flux restart are posted to the KVS *resource.eventlog*.  Such events include:
 resource-define
    The instance resource set is known (posted each time the resource module
    is loaded).
+
+resource-amend
+   The scheduling key of R was replaced at startup, before any scheduler
+   acquired resources, see :man5:`flux-config-resource`. The context is
+   empty and does not include the key.
 
 drain
    One or more nodes are administratively removed from scheduling.
