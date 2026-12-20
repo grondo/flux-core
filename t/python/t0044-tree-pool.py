@@ -13,13 +13,14 @@
 
 import copy
 import json
+import os
 import unittest
 
 import subflux  # noqa: F401 - configures PYTHONPATH for flux imports
 from flux.idset import IDset
 from flux.resource import InfeasibleRequest, InsufficientResources
 from flux.resource.Rv1Pool import ResourceRequest
-from flux.resource.TreePool import TreePool
+from flux.resource.TreePool import TreePool, amend
 from flux.resourcecount import ResourceCount
 from pycotap import TAPTestRunner
 
@@ -636,6 +637,60 @@ class TestContainerExclusiveNodeCount(unittest.TestCase):
         req = pool.parse_resource_request(jobspec)
         # Should not raise.
         pool.check_feasibility(req)
+
+
+class TestTreePoolAmend(unittest.TestCase):
+    """TreePool.amend() with hwloc_xml and with topo_get"""
+
+    XML = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "hwloc-data", "sierra.xml"
+    )
+
+    def setUp(self):
+        with open(self.XML) as f:
+            self.xml = f.read()
+        self.R = {
+            "version": 1,
+            "execution": {
+                "R_lite": [
+                    {"rank": "0-1", "children": {"core": "0-3"}},
+                    {"rank": "2", "children": {"core": "0-7"}},
+                    {"rank": "3", "children": {"core": "0-3"}},
+                ],
+            },
+        }
+        self.queried = []
+
+    def topo_get(self, ranks):
+        ranks = list(ranks)
+        self.queried.append(ranks)
+        return {r: self.xml for r in ranks}
+
+    def test_topo_get_one_children_entry_per_group(self):
+        R = amend(self.R, topo_get=self.topo_get)
+        # ranks 0-1 and 3 have identical children and form one group
+        self.assertEqual(self.queried, [[0, 2]])
+        self.assertEqual(R["scheduling"]["writer"], "TreePool")
+        children = R["scheduling"]["children"]
+        self.assertEqual([c["ranks"] for c in children], ["0-1,3", "2"])
+        self.assertEqual(children[0]["topo"], children[1]["topo"])
+        self.assertIsNot(children[0]["topo"], children[1]["topo"])
+
+    def test_topo_get_no_xml_returns_R_unchanged(self):
+        R = amend(self.R, topo_get=lambda ranks: {})
+        self.assertNotIn("scheduling", R)
+
+    def test_topo_get_partial_xml_raises(self):
+        with self.assertRaises(RuntimeError):
+            amend(self.R, topo_get=lambda ranks: {0: self.xml})
+
+    def test_hwloc_xml_applies_to_all_ranks(self):
+        R = amend(self.R, hwloc_xml=self.xml)
+        children = R["scheduling"]["children"]
+        self.assertEqual([c["ranks"] for c in children], ["0-3"])
+
+    def test_no_arguments_returns_R_unchanged(self):
+        self.assertNotIn("scheduling", amend(self.R))
 
 
 if __name__ == "__main__":
