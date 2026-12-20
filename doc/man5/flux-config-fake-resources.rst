@@ -54,7 +54,10 @@ amend-r (optional)
      file is loaded as a Python module and its ``amend`` callable is used.
      Useful when the amender is not available in an installed package.
 
-   The callable signature is ``amend(R, hwloc_xml=None) -> R``. Used to
+   The callable signature is ``amend(R, hwloc_xml=None, topo_get=None)``,
+   and it is called here with ``hwloc_xml`` only. See
+   :man5:`flux-config-resource` for ``resource.amend-r``, which replaces
+   the scheduling key of fake resources after this amender runs. Used to
    inject scheduler-specific metadata into R (e.g. Fluxion JGF keys,
    node properties) at broker startup, alongside the synthetic resource
    shape.
@@ -103,7 +106,7 @@ An amender has the following signature:
 
 .. code-block:: python
 
-   def amend(R, hwloc_xml=None):
+   def amend(R, hwloc_xml=None, topo_get=None):
        # mutate R in place, or build a new dict; return it
        R["scheduling"] = {...}
        return R
@@ -116,6 +119,9 @@ The arguments are:
 * ``hwloc_xml`` — when the ``hwloc-xml-path`` config key was set, this is
   the file's loaded contents as a string; otherwise it is None. Useful for
   amenders that derive their additions from the topology.
+* ``topo_get`` — not used with fake resources, where the amender is called
+  with ``hwloc_xml`` only. It is passed by the ``resource.amend-r``
+  mechanism, see :man5:`flux-config-resource`.
 
 The return value is what gets written to ``resource.R`` in the KVS.
 
@@ -133,7 +139,7 @@ with a marker in the scheduling key:
 .. code-block:: python
 
    # my-amender.py
-   def amend(R, hwloc_xml=None):
+   def amend(R, hwloc_xml=None, topo_get=None):
        R["scheduling"] = {"writer": "my:amender", "tag": "test"}
        return R
 
