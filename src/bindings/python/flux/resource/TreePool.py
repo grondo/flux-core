@@ -837,33 +837,10 @@ class TreePool(ResourcePool):
 pool_class = TreePool
 
 
-def amend(R, hwloc_xml=None):
-    """Amender for fake-resources: add R.scheduling with TreePool topology.
-
-    When ``hwloc_xml`` is None (``fake-resources.hwloc-xml-path`` not set),
-    R is returned unchanged — no scheduling key is added.  When XML is
-    provided, calls ``rhwloc_treepool_topo_to_json()`` via CFFI to derive
-    the topology and builds the ``scheduling`` key into R.
-
-    Configure via::
-
-        --conf=fake-resources.hwloc-xml-path=<topology.xml>
-        --conf=fake-resources.amend-r=flux.resource.TreePool:amend
-    """
-    # No XML configured: return R unchanged before any other work (and before
-    # importing the CFFI extension, which is only needed to parse XML).
-    if hwloc_xml is None:
-        return R
-
-    ranks = IDset()
-    for entry in R.get("execution", {}).get("R_lite", []):
-        ranks |= IDset(entry["rank"])
-    if not ranks:
-        return R
-
+def _topo_from_xml(hwloc_xml):
+    """Convert hwloc XML to a TreePool topology object via CFFI"""
     from _flux._rhwloc_treepool import ffi, lib
 
-    # Convert XML to TreePool topology JSON
     xml_bytes = hwloc_xml.encode("utf-8")
     errp = ffi.new("flux_error_t *")
     json_str_ptr = lib.rhwloc_treepool_topo_to_json(xml_bytes, errp)
@@ -875,15 +852,57 @@ def amend(R, hwloc_xml=None):
         raise RuntimeError(f"rhwloc_treepool_topo_to_json failed: {errmsg}")
 
     try:
-        json_str = ffi.string(json_str_ptr).decode("utf-8")
-        topo_dict = json.loads(json_str)
+        return json.loads(ffi.string(json_str_ptr).decode("utf-8"))
     finally:
         lib.free(json_str_ptr)
 
-    # Build scheduling object with writer and children
-    R["scheduling"] = {
-        "writer": "TreePool",
-        "children": [{"ranks": str(ranks), "topo": topo_dict}],
-    }
 
+def amend(R, hwloc_xml=None, topo_get=None):
+    """Amender: add R.scheduling with TreePool topology.
+
+    Called with keyword arguments, see :mod:`flux.resource.amend`:
+
+    * ``hwloc_xml``, if given, describes every rank in R, which then forms a
+      single ``scheduling.children`` entry.
+    * ``topo_get(ranks) -> {rank: xml}`` is used otherwise, to fetch the XML of
+      the first rank of each group of ranks with identical resources
+      (:func:`flux.resource.amend.rank_groups`), and build one
+      ``scheduling.children`` entry per group. Ranks in a group are assumed
+      to share a topology. If no XML is available for any group, R is
+      returned unchanged; if it is missing for only some, a RuntimeError is
+      raised.
+
+    When neither is given, or no XML is available (for example,
+    ``fake-resources.hwloc-xml-path`` is not set), R is returned unchanged.
+
+    Configure for fake resources via::
+
+        --conf=fake-resources.hwloc-xml-path=<topology.xml>
+        --conf=fake-resources.amend-r=flux.resource.TreePool:amend
+    """
+    from flux.resource.amend import rank_groups
+
+    groups = rank_groups(R)
+    if hwloc_xml is not None:
+        if not groups:
+            return R
+        ranks = IDset()
+        for group, _ in groups:
+            ranks |= group
+        children = [{"ranks": str(ranks), "topo": _topo_from_xml(hwloc_xml)}]
+    elif topo_get is not None:
+        xmls = topo_get(IDset(",".join(str(first) for _, first in groups)))
+        found = [xmls.get(first) for _, first in groups]
+        if not any(found):
+            return R
+        missing = [str(g) for (g, _), x in zip(groups, found) if not x]
+        if missing:
+            raise RuntimeError(f"TreePool: no hwloc XML for ranks {','.join(missing)}")
+        children = [
+            {"ranks": str(ranks), "topo": _topo_from_xml(xml)}
+            for (ranks, _), xml in zip(groups, found)
+        ]
+    else:
+        return R
+    R["scheduling"] = {"writer": "TreePool", "children": children}
     return R
