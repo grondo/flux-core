@@ -150,6 +150,52 @@ rediscover
    (optional) If true, force rediscovery of resources using HWLOC, rather
    then using the R and HWLOC XML from the enclosing instance.
 
+amend-r
+   (optional) Name a Python amender that replaces the RFC 20 ``scheduling``
+   key of R when the instance starts, before any scheduler sees R. Any
+   existing ``scheduling`` key, such as one inherited from the enclosing
+   instance, is replaced. The value may be:
+
+   * ``module.path:function_name``, which names a function in a Python
+     module on PYTHONPATH. For example, ``flux.resource.TreePool:amend``
+     adds the topology required by the ``TreePool`` resource pool, which
+     sched-simple then selects automatically.
+   * Any other value is a path to a Python file containing an ``amend``
+     function.
+
+   An amender is a function ``amend(R, hwloc_xml=None, topo_get=None)``
+   that returns R with its own ``scheduling`` key. It is called with
+   keyword arguments only, and must accept both. In a running instance it
+   is called with ``topo_get``, a function that takes an idset or idset
+   string and returns a dictionary of rank to hwloc XML, fetched from the
+   brokers of those ranks. The amender chooses which ranks it needs, for
+   example the first rank of each ``R_lite`` entry, assuming ranks within
+   an entry have the same topology. ``hwloc_xml`` is a single XML string
+   describing every rank, and is used with ``[fake-resources]`` and in
+   testing. Only the ``scheduling`` key of the result is used, and the
+   amender is run only once, at startup. An amender that does not accept
+   ``topo_get``, such as ``amend(R, hwloc_xml=None)``, causes startup to
+   fail with ``amender does not accept topo_get``.
+
+   While ``amend-r`` is set, the resource module does not respond to the
+   first ``resource.acquire`` request of a scheduler until the amended R
+   has been committed to the KVS, so any scheduler may be loaded without an
+   ordering requirement. Instance startup fails if the amender fails. The
+   change is recorded as a ``resource-amend`` event, see
+   :man1:`flux-resource`.
+
+   The amended R is stored in the KVS and persists across a reload of the
+   resource module, even after ``amend-r`` is removed from the
+   configuration.
+
+   With ``[fake-resources]``, fake ranks are not brokers, so the amender is
+   called with ``hwloc_xml`` set to the contents of the file named by
+   ``fake-resources.hwloc-xml-path``, or ``None`` if it is not set. An
+   amender that adds nothing then causes startup to fail. A ``fake-resources.amend-r`` amender runs first,
+   and ``resource.amend-r``, if set, then replaces its scheduling key.
+
+   Updates to this key take effect at the next Flux restart.
+
 journal-max
    (optional) An integer containing the maximum number of resource eventlog
    events held in the resource module for the ``resource.journal`` RPC. The
