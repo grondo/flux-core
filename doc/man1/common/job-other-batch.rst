@@ -37,8 +37,10 @@
        may be a colon-separated path.
 
      - The ``config`` subdirectory of the Flux data directory, e.g.
-       ``/usr/share/flux/config``. Packages may install named configurations
-       here. A configuration of the same name in any of the above directories
+       ``/usr/share/flux/config``. Flux and other packages install named
+       configurations here, such as ``treepool``, which selects sched-simple
+       with locality-aware scheduling (see :man5:`flux-config-resource`).
+       A configuration of the same name in any of the above directories
        takes precedence.
 
 .. option:: --bg
