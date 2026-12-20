@@ -1,6 +1,6 @@
 #!/bin/sh
 
-test_description='Test resource.amend RPC and resource.amend-r hold'
+test_description='Test resource.amend RPC and resource.amend-r'
 
 # Append --logfile option if FLUX_TESTS_LOGFILE is set in environment:
 test -n "$FLUX_TESTS_LOGFILE" && set -- "$@" --logfile
@@ -105,5 +105,114 @@ print(json.dumps(f.get()[\"resources\"]))
 test_expect_success 'reload sched-simple' '
 	flux module reload resource &&
 	flux module load sched-simple
+'
+# Cores per node (all test brokers have the same resources)
+ncores=$(( $(flux resource list -no {ncores}) / $(flux resource list -no {nnodes}) ))
+test $ncores -ge 2 && test_set_prereq CORES2
+test $ncores -ge 3 && test_set_prereq CORES3
+
+# Print the cores in R.scheduling.children[0] of R on stdin
+topo_cores() {
+	jq -r "[.scheduling.children[0].topo | .. | .cores? // empty] | join(\",\")"
+}
+
+test_expect_success 'create amend-r configs' '
+	cat >amend.toml <<-EOF &&
+	[modules]
+	alternatives.sched = "sched-simple"
+	[resource]
+	amend-r = "flux.resource.TreePool:amend"
+	EOF
+	cat >bad-amend.toml <<-EOF &&
+	[resource]
+	amend-r = "NoSuchAmender"
+	EOF
+	cat >no-sched.py <<-EOF &&
+	def amend(R, topo_get=None):
+	    return R
+	EOF
+	cat >no-sched.toml <<-EOF &&
+	[resource]
+	amend-r = "$(pwd)/no-sched.py"
+	EOF
+	cat >legacy.py <<-EOF &&
+	def amend(R, hwloc_xml=None):
+	    R["scheduling"] = {"writer": "legacy"}
+	    return R
+	EOF
+	cat >legacy.toml <<-EOF
+	[resource]
+	amend-r = "$(pwd)/legacy.py"
+	EOF
+'
+test_expect_success 'amend-r amends R in an exclusive alloc instance' '
+	flux alloc -N1 --conf=amend.toml \
+	    flux kvs get resource.R >exclusive.R &&
+	test_debug "jq -S . exclusive.R" &&
+	jq -e ".scheduling.writer == \"TreePool\"" exclusive.R &&
+	jq -e ".scheduling.children[0].ranks == \"0\"" exclusive.R
+'
+test_expect_success 'sched-simple selects TreePool from the amended R' '
+	flux alloc -N1 --conf=amend.toml flux dmesg -H >exclusive.dmesg &&
+	test_debug "cat exclusive.dmesg" &&
+	grep "pool-class=TreePool" exclusive.dmesg
+'
+test_expect_success 'resource-amend event is in the instance eventlog' '
+	flux alloc -N1 --conf=amend.toml flux resource eventlog >inst.log &&
+	test_debug "cat inst.log" &&
+	grep "resource-amend" inst.log
+'
+test_expect_success 'amend-r works in an instance with two nodes' '
+	flux alloc -N2 --exclusive --conf=amend.toml \
+	    flux kvs get resource.R >two.R &&
+	test_debug "jq -S . two.R" &&
+	jq -e ".scheduling.writer == \"TreePool\"" two.R &&
+	jq -e ".scheduling.children | length >= 1" two.R
+'
+test_expect_success CORES2 'partial alloc instance topology matches allocated cores' '
+	flux alloc -n1 -c2 --conf=amend.toml \
+	    flux kvs get resource.R >partial.R &&
+	test_debug "jq -S . partial.R" &&
+	test "$(topo_cores <partial.R)" = "0-1"
+'
+test_expect_success CORES3 'nested alloc instance replaces inherited scheduling key' '
+	flux alloc -n1 -c3 --conf=amend.toml \
+	    flux alloc -n1 -c1 --conf=$(pwd)/amend.toml \
+	        flux kvs get resource.R >nested.R &&
+	test_debug "jq -S . nested.R" &&
+	test "$(topo_cores <nested.R)" = "0"
+'
+test_expect_success 'an amender without topo_get fails instance startup' '
+	test_must_fail flux alloc -N1 --conf=legacy.toml true 2>legacy.err &&
+	test_debug "cat legacy.err" &&
+	grep "resource.amend-r: amender does not accept topo_get" legacy.err
+'
+test_expect_success 'amend-r with unknown amender fails instance startup' '
+	test_must_fail flux alloc -N1 --conf=bad-amend.toml true 2>bad.err &&
+	test_debug "cat bad.err" &&
+	grep "resource.amend-r: " bad.err
+'
+test_expect_success 'amend-r without scheduling key result fails startup' '
+	test_must_fail flux alloc -N1 --conf=no-sched.toml true 2>nosched.err &&
+	test_debug "cat nosched.err" &&
+	grep "did not set R.scheduling" nosched.err
+'
+test_expect_success 'resource.amend-r with fake resources uses hwloc-xml-path' '
+	flux start \
+	    --conf=fake-resources.nnodes=4 \
+	    --conf=fake-resources.hwloc-xml-path=${SHARNESS_TEST_SRCDIR}/hwloc-data/sierra.xml \
+	    --conf=resource.amend-r=flux.resource.TreePool:amend \
+	    flux kvs get resource.R >fake.R &&
+	test_debug "jq -S . fake.R" &&
+	jq -e ".scheduling.writer == \"TreePool\"" fake.R &&
+	jq -e ".scheduling.children[0].ranks == \"0-3\"" fake.R
+'
+test_expect_success 'resource.amend-r with fake resources and no XML fails' '
+	test_must_fail flux start \
+	    --conf=fake-resources.nnodes=4 \
+	    --conf=resource.amend-r=flux.resource.TreePool:amend \
+	    true 2>fakenoxml.err &&
+	test_debug "cat fakenoxml.err" &&
+	grep "did not set R.scheduling" fakenoxml.err
 '
 test_done
