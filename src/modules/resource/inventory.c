@@ -123,6 +123,8 @@ struct inventory {
     bool amend_hold;               /* hold first acquire response until
                                     * scheduling key is amended (rank 0)
                                     */
+    bool define_posted;            /* resource-define event has been posted */
+    flux_future_t *amend_f;        /* resource.amend commit in progress */
 
     flux_t *parent_h;              /* handle to parent instance */
     flux_future_t *R_watch_f;      /* job-info.update-watch future */
@@ -152,6 +154,7 @@ static int inventory_put_finalize (struct inventory *inv)
         flux_log_error (inv->ctx->h, "error posting resource-define event");
         goto done;
     }
+    inv->define_posted = true;
     rc = 0;
 done:
     flux_future_destroy (inv->put_f);
@@ -305,6 +308,11 @@ json_t *inventory_get (struct inventory *inv)
 bool inventory_amend_held (struct inventory *inv)
 {
     return inv->amend_hold;
+}
+
+void inventory_amend_release (struct inventory *inv)
+{
+    inv->amend_hold = false;
 }
 
 const char *inventory_get_method (struct inventory *inv)
@@ -1087,7 +1095,124 @@ error:
         flux_log_error (h, "error responding to expiration-update request");
 }
 
+/* Set the scheduling key of R to 'scheduling'. R and R_stored are distinct
+ * top level objects (see inventory_put()), so the key is set in each.
+ */
+static int set_scheduling (struct inventory *inv, json_t *scheduling)
+{
+    if (json_object_set (inv->R, "scheduling", scheduling) < 0
+        || json_object_set (inv->R_stored, "scheduling", scheduling) < 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+    return 0;
+}
+
+/* On success, post a resource-amend event. It responds to the request once
+ * committed, and acquire.c then releases the hold. The context is an empty
+ * object because the reslog callbacks require one, and the key, which may
+ * be large, is not needed by consumers. On failure, respond with an error
+ * and leave the hold in place: the instance startup then fails.
+ */
+static void amend_continuation (flux_future_t *f, void *arg)
+{
+    struct inventory *inv = arg;
+    flux_t *h = inv->ctx->h;
+    const flux_msg_t *msg = flux_future_aux_get (f, "msg");
+
+    if (flux_future_get (f, NULL) < 0
+        || reslog_post_pack (inv->ctx->reslog,
+                             msg,
+                             0.,
+                             "resource-amend",
+                             0,
+                             "{}") < 0) {
+        flux_log_error (h, "error committing amended R");
+        if (flux_respond_error (h, msg, errno, NULL) < 0)
+            flux_log_error (h, "error responding to amend request");
+    }
+    flux_future_destroy (f);
+    inv->amend_f = NULL;
+}
+
+/* Replace the scheduling key in R. This is a one-shot startup handshake,
+ * accepted only while the first resource.acquire response is held (when
+ * resource.amend-r is set), so no scheduler has seen R.
+ *
+ * If the amend fails, the hold stays, the request fails, and the instance
+ * startup fails. R in memory may then differ from the KVS, which is harmless
+ * since acquire is still held.
+ */
+static void resource_amend (flux_t *h,
+                            flux_msg_handler_t *mh,
+                            const flux_msg_t *msg,
+                            void *arg)
+{
+    struct inventory *inv = arg;
+    json_t *scheduling;
+    flux_future_t *f = NULL;
+    const char *errstr = NULL;
+
+    if (flux_request_unpack (msg, NULL, "{s:o}", "scheduling", &scheduling) < 0)
+        goto error;
+    if (inv->ctx->rank != 0) {
+        errno = ENOSYS;
+        errstr = "resource.amend is only available on rank 0";
+        goto error;
+    }
+    if (!json_is_object (scheduling)) {
+        errno = EPROTO;
+        errstr = "scheduling must be an object";
+        goto error;
+    }
+    if (!inv->amend_hold) {
+        errno = EINVAL;
+        errstr = "resource.amend requires resource.amend-r to be set"
+                 " and is accepted only once, at startup";
+        goto error;
+    }
+    if (inv->amend_f) {
+        errno = EBUSY;
+        errstr = "resource.amend is already in progress";
+        goto error;
+    }
+    /* Not inv->put_f, which is also used by expiration updates.
+     */
+    if (!inv->define_posted) {
+        errno = ENOENT;
+        errstr = "resources are not yet defined";
+        goto error;
+    }
+    /* Update R before committing so a concurrent expiration update, which
+     * commits all of R, cannot revert the scheduling key.
+     */
+    if (set_scheduling (inv, scheduling) < 0
+        || !(f = inventory_put_R (inv)))
+        goto error;
+    if (flux_future_aux_set (f,
+                             "msg",
+                             (void *)flux_msg_incref (msg),
+                             (flux_free_f)flux_msg_decref) < 0) {
+        flux_msg_decref (msg);
+        goto error;
+    }
+    if (flux_future_then (f, -1., amend_continuation, inv) < 0)
+        goto error;
+    inv->amend_f = f;
+    return;
+error:
+    ERRNO_SAFE_WRAP (flux_future_destroy, f);
+    if (flux_respond_error (h, msg, errno, errstr) < 0)
+        flux_log_error (h, "error responding to amend request");
+}
+
 static const struct flux_msg_handler_spec htab[] = {
+    {
+        FLUX_MSGTYPE_REQUEST,
+        "resource.amend",
+        resource_amend,
+        0
+    },
     {
         FLUX_MSGTYPE_REQUEST,
         "resource.reload",
@@ -1118,6 +1243,7 @@ void inventory_destroy (struct inventory *inv)
         json_decref (inv->R_stored);
         free (inv->method);
         flux_future_destroy (inv->put_f);
+        flux_future_destroy (inv->amend_f);
         R_watch_destroy (inv);
         resource_parent_handle_close (inv->ctx);
         free (inv);

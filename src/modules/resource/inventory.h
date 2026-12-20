@@ -48,6 +48,11 @@ int inventory_put (struct inventory *inv,
  */
 bool inventory_amend_held (struct inventory *inv);
 
+/* Release the hold. Called when the resource-amend event posted after a
+ * successful resource.amend has been committed.
+ */
+void inventory_amend_release (struct inventory *inv);
+
 /* Return a set of ranks for a string of "targets". The 'targets' argument
  * may be an RFC22 encoded idset or RFC29 hostlist. If an idset, the
  * decoded idset is returned, if a hostlist, then the set of ranks

@@ -410,6 +410,12 @@ static void reslog_cb (struct reslog *reslog,
     json_t *resobj;
     const flux_msg_t *msg;
 
+    /*  The resource-amend event was committed, so release the hold, even
+     *  if there is no acquire request (yet) to respond to.
+     */
+    if (streq (name, "resource-amend"))
+        inventory_amend_release (ctx->inventory);
+
     if (acquire->mute)
         return;
 
@@ -440,6 +446,24 @@ static void reslog_cb (struct reslog *reslog,
                 }
             }
         }
+        else if (streq (name, "resource-amend")) {
+            /* Send the first response, which was held for the amend.
+             */
+            if (ar->response_count == 0) {
+                if (!(resobj = inventory_get (ctx->inventory))
+                    || acquire_request_init (ar, acquire, resobj) < 0) {
+                    errmsg = "error preparing first resource.acquire "
+                             "response";
+                    errno = ENOENT;
+                    goto error;
+                }
+                if (acquire_respond_first (h, msg) < 0) {
+                    flux_log_error (h,
+                                    "error responding to resource.acquire (%s)",
+                                    name);
+                }
+            }
+        }
         else if (streq (name, "resource-update")) {
             double expiration = -1.;
 
@@ -452,7 +476,11 @@ static void reslog_cb (struct reslog *reslog,
                 errmsg = "error preparing resource.acquire update response";
                 goto error;
             }
+            /*  Nothing to update if the first response, which includes
+             *  the expiration, was held until now.
+             */
             if (expiration >= 0.
+                && ar->response_count > 0
                 && flux_respond_pack (h,
                                       msg,
                                       "{s:f}",
