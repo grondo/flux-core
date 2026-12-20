@@ -26,7 +26,7 @@ import tempfile
 import unittest
 
 import subflux  # noqa: F401 — side-effect import wires PYTHONPATH
-from flux.resource.amend import load_amender
+from flux.resource.amend import load_amender, rank_groups
 from flux.testing.fake_resources import (
     FakeResources,
     InjectFakeResources,
@@ -374,6 +374,45 @@ class TestLoadAmender(unittest.TestCase):
         with self.assertRaises(RuntimeError) as ctx:
             load_amender(path)
         self.assertIn("failed to load", str(ctx.exception))
+
+
+class TestRankGroups(unittest.TestCase):
+    """rank_groups() groups ranks with identical resources"""
+
+    @staticmethod
+    def R(*entries):
+        return {
+            "execution": {"R_lite": [{"rank": r, "children": c} for r, c in entries]}
+        }
+
+    def groups(self, R):
+        return [(str(ranks), first) for ranks, first in rank_groups(R)]
+
+    def test_single_entry(self):
+        R = self.R(("0-3", {"core": "0-7"}))
+        self.assertEqual(self.groups(R), [("0-3", 0)])
+
+    def test_identical_children_merge(self):
+        R = self.R(
+            ("0-1", {"core": "0-7", "gpu": "0-1"}),
+            ("4,6", {"gpu": "0-1", "core": "0-7"}),
+        )
+        self.assertEqual(self.groups(R), [("0-1,4,6", 0)])
+
+    def test_different_children_stay_separate(self):
+        R = self.R(("0-1", {"core": "0-7"}), ("2", {"core": "0-3"}))
+        self.assertEqual(self.groups(R), [("0-1", 0), ("2", 2)])
+
+    def test_ordered_by_first_rank(self):
+        R = self.R(
+            ("5-6", {"core": "0-3"}),
+            ("0-1", {"core": "0-7"}),
+            ("3", {"core": "0-3"}),
+        )
+        self.assertEqual(self.groups(R), [("0-1", 0), ("3,5-6", 3)])
+
+    def test_no_ranks(self):
+        self.assertEqual(rank_groups({"execution": {"R_lite": []}}), [])
 
 
 class TestFakeResourcesIsAbstract(unittest.TestCase):
