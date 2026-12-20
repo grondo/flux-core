@@ -43,6 +43,11 @@ int inventory_put (struct inventory *inv,
                    const char *method,
                    flux_error_t *errp);
 
+/* Return true if the first resource.acquire response is being held, pending
+ * replacement of the scheduling key of R (rank 0, resource.amend-r is set).
+ */
+bool inventory_amend_held (struct inventory *inv);
+
 /* Return a set of ranks for a string of "targets". The 'targets' argument
  * may be an RFC22 encoded idset or RFC29 hostlist. If an idset, the
  * decoded idset is returned, if a hostlist, then the set of ranks

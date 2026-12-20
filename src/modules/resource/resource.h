@@ -21,6 +21,7 @@ struct resource_config {
     bool notruncate;
     bool no_update_watch;
     bool monitor_force_up;
+    bool amend_r; // resource.amend-r is set: hold first acquire response
     int journal_max;
     double history;
     bool systemd_enable; // systemd.enable, not under [resource]

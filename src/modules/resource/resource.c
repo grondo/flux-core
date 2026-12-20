@@ -55,6 +55,12 @@
  * noverify = boolean
  *   If true, skip all resource verification at broker startup (escape hatch)
  *
+ * amend-r = "amender"
+ *   An amender runs at startup (see the amend-R modprobe rc1 task) and
+ *   replaces the scheduling key of R. This module only needs to know that
+ *   it is set, in order to hold the first resource.acquire response until
+ *   the scheduling key has been replaced.
+ *
  * [resource.verify]
  *   Table controlling granular resource verification behavior.
  *
@@ -143,6 +149,7 @@ static int parse_config (struct resource_ctx *ctx,
     const char *exclude  = NULL;
     const char *path = NULL;
     const char *scheduling_path = NULL;
+    const char *amend_r = NULL;
     json_t *verify_obj = NULL;
     int noverify = 0;
     int norestrict = 0;
@@ -156,7 +163,7 @@ static int parse_config (struct resource_ctx *ctx,
 
     if (flux_conf_unpack (conf,
                           &error,
-                          "{s?{s?s s?s s?o s?o s?s s?b s?b s?b s?b s?i s?s !}}",
+                          "{s?{s?s s?s s?o s?o s?s s?b s?b s?b s?b s?i s?s s?s !}}",
                           "resource",
                             "path", &path,
                             "scheduling", &scheduling_path,
@@ -168,7 +175,8 @@ static int parse_config (struct resource_ctx *ctx,
                             "no-update-watch", &no_update_watch,
                             "rediscover", &rediscover,
                             "journal-max", &journal_max,
-                            "history", &history) < 0) {
+                            "history", &history,
+                            "amend-r", &amend_r) < 0) {
         errprintf (errp,
                    "error parsing [resource] configuration: %s",
                    error.text);
@@ -249,6 +257,7 @@ static int parse_config (struct resource_ctx *ctx,
         rconfig->norestrict = norestrict ? true : false;
         rconfig->no_update_watch = no_update_watch ? true : false;
         rconfig->rediscover = rediscover ? true : false;
+        rconfig->amend_r = amend_r != NULL;
         rconfig->R = o;
         rconfig->systemd_enable = systemd_enable ? true : false;
         rconfig->history = history_time;

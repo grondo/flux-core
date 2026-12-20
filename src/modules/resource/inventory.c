@@ -86,6 +86,7 @@
 #if HAVE_CONFIG_H
 #include "config.h"
 #endif
+#include <stdbool.h>
 #include <jansson.h>
 #include <flux/core.h>
 
@@ -118,6 +119,10 @@ struct inventory {
     double saved_expiration;       /* expiration for use with rediscover */
 
     flux_future_t *put_f;          /* inventory put future */
+
+    bool amend_hold;               /* hold first acquire response until
+                                    * scheduling key is amended (rank 0)
+                                    */
 
     flux_t *parent_h;              /* handle to parent instance */
     flux_future_t *R_watch_f;      /* job-info.update-watch future */
@@ -295,6 +300,11 @@ json_t *inventory_get (struct inventory *inv)
         return NULL;
     }
     return inv->R;
+}
+
+bool inventory_amend_held (struct inventory *inv)
+{
+    return inv->amend_hold;
 }
 
 const char *inventory_get_method (struct inventory *inv)
@@ -1124,6 +1134,7 @@ struct inventory *inventory_create (struct resource_ctx *ctx,
     if (!(inv = calloc (1, sizeof (*inv))))
         return NULL;
     inv->ctx = ctx;
+    inv->amend_hold = (config->amend_r && ctx->rank == 0);
     if (flux_msg_handler_addvec (ctx->h, htab, inv, &inv->handlers) < 0)
         goto error;
     if (config->R && convert_R_conf (ctx->h, config->R, &R) < 0)

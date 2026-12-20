@@ -329,8 +329,9 @@ static void acquire_cb (flux_t *h,
     }
     if (flux_msglist_append (acquire->requests, msg) < 0)
         goto error;
-    if (!(resobj = inventory_get (acquire->ctx->inventory)))
-        return; // defer response until resource-define event
+    if (!(resobj = inventory_get (acquire->ctx->inventory))
+        || inventory_amend_held (acquire->ctx->inventory))
+        return; // defer response until resource-define, or amend if held
 
     if (acquire_request_init (ar, acquire, resobj) < 0)
         goto error;
@@ -417,7 +418,11 @@ static void reslog_cb (struct reslog *reslog,
         struct acquire_request *ar = flux_msg_aux_get (msg, "acquire");
 
         if (streq (name, "resource-define")) {
-            if (ar->response_count == 0) {
+            /* While the first response is held pending amend, it is sent
+             * when the hold is released instead.
+             */
+            if (ar->response_count == 0
+                && !inventory_amend_held (ctx->inventory)) {
                 if (!(resobj = inventory_get (ctx->inventory))) {
                     errmsg = "resource discovery failed or interrupted";
                     errno = ENOENT;
