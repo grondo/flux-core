@@ -1,0 +1,16 @@
+# Locality-aware scheduling with the sched-simple TreePool resource pool.
+#
+# Use with flux-alloc(1) or flux-batch(1), e.g.
+#
+#   flux alloc -N2 --exclusive --conf=treepool
+#
+# Partial-node allocations also work: the topology of each group of
+# ranks in R is obtained from the first rank of the group, so ranks in
+# a group are assumed to have the same topology.
+#
+# See the amend-r key in flux-config-resource(5).
+[modules]
+alternatives.sched = "sched-simple"
+
+[resource]
+amend-r = "flux.resource.TreePool:amend"

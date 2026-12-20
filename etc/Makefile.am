@@ -22,7 +22,8 @@ nobase_dist_fluxlibexec_DATA = \
 	modprobe/rc3.py
 
 nobase_dist_fluxdata_DATA = \
-	modprobe/modprobe.toml
+	modprobe/modprobe.toml \
+	config/treepool.toml
 
 fluxlibexec_SCRIPTS = \
 	flux-run-system-scripts
