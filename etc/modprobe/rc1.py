@@ -258,6 +258,98 @@ def fake_resources(context):
     context.setopt("resource", "monitor-force-up noverify", overwrite=True)
 
 
+@task(
+    "amend-R",
+    ranks="0",
+    after=["resource"],
+    before=["sched", "feasibility"],
+    needs_config=["resource.amend-r"],
+)
+def amend_R(context):
+    """
+    Amend R using the amender named by resource.amend-r and send it to the
+    resource module with resource.amend. See flux-config-resource(5).
+
+    While resource.amend-r is set, the resource module holds its first
+    resource.acquire response until this task completes, which covers
+    acquire clients not listed in before=. The before= remains because a
+    scheduler module that blocks in resource.acquire while loading would
+    otherwise wait on the hold, occupying a modprobe worker thread (and
+    delaying the rest of rc1) until this task finishes. This task depends
+    only on the resource module, so it runs concurrently with unrelated
+    tasks and never waits on a scheduler.
+
+    The amender is called with keyword arguments only: amend(R,
+    topo_get=topo_get) for a real instance, where topo_get fetches
+    resource.topo-get from the ranks requested. With [fake-resources],
+    fake ranks are not brokers, so it is called with amend(R,
+    hwloc_xml=XML), where XML is the contents of fake-resources.hwloc-xml-path
+    or None. A fake-resources.amend-r amender runs earlier, in the
+    fake-resources task, and this task then replaces its scheduling key.
+    """
+    # Imported here so instances without resource.amend-r do not pay for them
+    from collections.abc import Mapping
+
+    from flux.idset import IDset
+    from flux.resource import ResourceJournalConsumer
+    from flux.resource.amend import load_amender
+
+    try:
+        amender = load_amender(context.conf_get("resource.amend-r"))
+
+        #  The resource-define event carries R once it is defined, whatever
+        #  its source.
+        consumer = ResourceJournalConsumer(context.handle).start()
+        try:
+            while True:
+                event = consumer.poll()
+                if event is None:
+                    raise RuntimeError("resource journal ended before R was defined")
+                if event.name == "resource-define":
+                    R = event.R
+                    break
+        finally:
+            consumer.stop()
+
+        # Any inherited scheduling key is replaced, so do not pass it on
+        R = {k: v for k, v in R.items() if k != "scheduling"}
+
+        if context.conf_get("fake-resources") is not None:
+            xml = None
+            xml_path = context.conf_get("fake-resources.hwloc-xml-path")
+            if xml_path is not None:
+                with open(xml_path) as f:
+                    xml = f.read()
+            kwargs = {"hwloc_xml": xml}
+        else:
+
+            def topo_get(ranks):
+                # Issue all requests before getting any response
+                futures = {
+                    r: context.rpc("resource.topo-get", nodeid=r)
+                    for r in IDset(str(ranks))
+                }
+                return {r: f.get_str() for r, f in futures.items()}
+
+            kwargs = {"topo_get": topo_get}
+
+        try:
+            R = amender(R, **kwargs)
+        except TypeError as exc:
+            if "unexpected keyword argument" not in str(exc):
+                raise
+            raise RuntimeError(
+                f"amender does not accept {', '.join(kwargs)}: {exc}"
+            ) from exc
+        if not isinstance(R, Mapping):
+            raise RuntimeError(f"amender returned {type(R).__name__}, expected R")
+        if R.get("scheduling") is None:
+            raise RuntimeError("amender did not set R.scheduling")
+    except RuntimeError as exc:
+        raise RuntimeError(f"resource.amend-r: {exc}") from exc
+    context.rpc("resource.amend", {"scheduling": R["scheduling"]}, nodeid=0).get()
+
+
 @task("run-all-rc1", after=["*"])
 def run_all_rc1(context):
     run_all_rc_scripts(1)
