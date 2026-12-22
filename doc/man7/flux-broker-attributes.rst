@@ -120,6 +120,15 @@ constrained-resources :ref:`[readonly] <attr_readonly>`
    constrained, resource ids in **R** may refer only to the devices and CPUs
    available to this instance rather than to all of those present on the node.
 
+parent-gpu-ids :ref:`[readonly] <attr_readonly>`
+   The GPU ids assigned to this broker's rank by the enclosing instance,
+   e.g. ``2-3``. Set only if resources are constrained, since this instance
+   then renumbers its GPU ids from 0 and these are the original ids. The
+   value is obtained from the ``flux.parent-gpu-ids`` PMI key published by
+   the enclosing instance's job shell. It is used to label GPUs in this
+   broker's hwloc topology XML (see :ref:`hwloc_gpu_ids` in the Flux broker
+   guide).
+
 hostlist
    An RFC 29 hostlist in broker rank order.  This value may be used to
    translate between broker ranks and hostnames.

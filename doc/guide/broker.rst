@@ -477,6 +477,56 @@ Events
     - built-in modules failed to unload
 
 
+.. _hwloc_gpu_ids:
+
+****************************
+GPU Ids in Hardware Topology
+****************************
+
+Each broker serves an hwloc topology XML of its node with the
+``resource.topo-get`` RPC, which the job shell exports to tasks with the
+``hwloc.xmlfile`` shell option. In a Flux subinstance, the broker gets this
+XML from the enclosing instance and restricts it to the CPUs of the
+subinstance. Restricting may change the order of GPUs in the XML, and GPUs
+the subinstance cannot use are kept, since hwloc cannot remove them. So the
+first GPU in the XML is not always GPU 0 in **R**.
+
+To map GPUs in the XML to GPU ids in **R**, each broker adds an info
+attribute ``FluxGPU.LEVEL`` to every GPU in its XML, where ``LEVEL`` is the
+``instance-level`` broker attribute. The value is a GPU id, or ``-1``:
+
+- GPUs keep their ids from the enclosing instance.
+
+- With constrained resources, the GPUs assigned to the rank, given by the
+  ``parent-gpu-ids`` broker attribute, are renumbered from 0 as in **R**,
+  and all other GPUs are ``-1``.
+
+- GPUs the enclosing instance cannot use are ``-1``.
+
+Since GPU ids must run from 0 to N-1, GPUs the enclosing instance can use
+keep their ids even if they are not in **R**. Attributes added by enclosing
+instances are kept, so the XML of a subinstance at level 2 has
+``FluxGPU.0``, ``FluxGPU.1``, and ``FluxGPU.2`` attributes, unless an
+enclosing instance runs an older version of Flux that does not add them.
+
+Flux numbers GPUs in the XML by the attributes of the highest level found on
+the first GPU, which is the innermost instance that added them, leaving out
+GPUs marked ``-1``. If there are none, e.g. in XML from an older version of
+Flux, or they are missing on some GPUs or do not number them from 0 to N-1,
+Flux numbers GPUs in hwloc traversal order, which is how older versions of
+Flux number GPUs.
+
+A broker numbers GPUs the same way before adding its own attributes, so it
+starts from the numbering of the closest enclosing instance that added
+attributes, usually its parent. If an older version of Flux in between added
+none, its GPU ids are those of that closest instance, unless its resources
+were constrained.
+
+The attributes stay in XML saved from an instance. A broker does not add
+attributes if the XML already has them for its level or a higher one, and
+logs a warning, so XML saved from a subinstance should not be used to start
+an instance at a lower level.
+
 **************************
 System Instance Resiliency
 **************************

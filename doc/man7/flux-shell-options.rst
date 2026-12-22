@@ -715,6 +715,10 @@ HWLOC CONFIGURATION
   :envvar:`HWLOC_THISSYSTEM` to 1 if not already set, so that hwloc binding
   calls in tasks take effect.
 
+  GPUs in the exported XML carry ``FluxGPU.LEVEL`` info attributes that map
+  them to GPU ids in **R**. See :ref:`hwloc_gpu_ids` in the Flux broker
+  guide.
+
   .. code-block:: console
 
     $ flux run -o hwloc.xmlfile myapp
