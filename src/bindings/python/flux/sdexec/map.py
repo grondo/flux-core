@@ -64,6 +64,12 @@ n-th GPU on a PCI device in hwloc order is the KFD node with the n-th lowest
 not check it. Mapping fails if a held AMD GPU has no render node, or if a PCI
 device has more than one GPU and KFD does not have one node per GPU.
 
+The mapper also assumes that hwloc lists every GPU on a PCI device. In XML
+from a subinstance, GPUs the subinstance can't use are left out (see GPU Ids
+in Hardware Topology in the Flux broker guide), so partition numbers and
+render nodes may not match. sdexec only uses the mapper with XML of the system instance, which
+lists every GPU.
+
 Note: The mapper counts the GPUs on each PCI device from hwloc, after
 duplicate GPUs are removed. If FLUX_HWLOC_GPU_NO_DEDUP is set and hwloc lists
 one GPU more than once (e.g. as both RSMI and OpenCL devices), the count is
