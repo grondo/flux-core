@@ -20,6 +20,8 @@
  *                         this job (parent level + 1)
  *   tbon-interface-hint   parent's tbon.interface-hint attribute
  *   constrained-resources "1" if the job's resources are constrained
+ *   parent-gpu-ids        GPU ids of this shell's rank in R, or "" if it
+ *                         has none, if the job's resources are constrained
  *
  * Keys whose source is unavailable are omitted.  Since jobdict.get resolves
  * a name-qualified key through the named dictionary, a process manager's
@@ -144,6 +146,34 @@ static int put_constrained_resources (flux_shell_t *shell)
     return put_key (shell, "constrained-resources", "1");
 }
 
+/* Under constrained resources, a Flux instance launched as this job
+ * renumbers its GPU ids from 0, so pass the GPU ids of this rank in the
+ * job's R, which a broker needs to find its GPUs in the hwloc XML from
+ * this instance.  Rank info resources match R here, since flux-alloc(1)
+ * and flux-batch(1) set per-resource.type=node, so the shell does not
+ * trim them (#7174).  If they ever don't match, GPUs in R but not here
+ * would be labeled -1 in the broker's XML.
+ */
+static int put_parent_gpu_ids (flux_shell_t *shell)
+{
+    int constrained = 0;
+    const char *gpus = NULL;
+
+    if (flux_shell_info_unpack (shell,
+                                "{s?b}",
+                                "constrained_resources", &constrained) < 0)
+        return -1;
+    if (!constrained)
+        return 0;
+    if (flux_shell_rank_info_unpack (shell,
+                                     -1,
+                                     "{s:{s?s}}",
+                                     "resources",
+                                       "gpus", &gpus) < 0)
+        return -1;
+    return put_key (shell, "parent-gpu-ids", gpus ? gpus : "");
+}
+
 /* shell.init runs after the initrc, so plugins that alter the taskmap
  * have already done so.
  */
@@ -159,7 +189,8 @@ static int fluxkeys_init (flux_plugin_t *p,
     if (put_taskmap (shell) < 0
         || put_instance_level (shell) < 0
         || put_tbon_interface_hint (shell) < 0
-        || put_constrained_resources (shell) < 0) {
+        || put_constrained_resources (shell) < 0
+        || put_parent_gpu_ids (shell) < 0) {
         shell_log_errno ("error populating %s jobdict", FLUX_DICT);
         return -1;
     }
