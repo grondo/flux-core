@@ -15,6 +15,7 @@
 #include <jansson.h>
 
 #include "src/common/libtap/tap.h"
+#include "src/common/libidset/idset.h"
 #include "src/common/libutil/errprintf.h"
 #include "rlist.h"
 #include "rhwloc.h"
@@ -1076,6 +1077,313 @@ void test_gpu_vendor_id (void)
     free (xml);
 }
 
+/* Return space-separated names of GPUs from rhwloc_gpu_objects(topo).
+ */
+static char *gpu_names (hwloc_topology_t topo)
+{
+    static char buf[256];
+    hwloc_obj_t *gpus;
+    int count;
+
+    buf[0] = '\0';
+    gpus = rhwloc_gpu_objects (topo, &count);
+    for (int i = 0; i < count; i++) {
+        if (i > 0)
+            strcat (buf, " ");
+        strcat (buf, gpus[i]->name);
+    }
+    free (gpus);
+    return buf;
+}
+
+static hwloc_topology_t topo_dup (hwloc_topology_t topo)
+{
+    hwloc_topology_t result;
+    if (hwloc_topology_dup (&result, topo) < 0)
+        return NULL;
+    return result;
+}
+
+static hwloc_topology_t xml_reload (hwloc_topology_t topo)
+{
+    char *buf;
+    int len;
+    hwloc_topology_t result;
+
+    if (hwloc_topology_export_xmlbuffer (topo, &buf, &len, 0) < 0)
+        BAIL_OUT ("hwloc_topology_export_xmlbuffer failed");
+    if (!(result = rhwloc_xml_topology_load (buf, RHWLOC_NO_RESTRICT)))
+        BAIL_OUT ("failed to reload exported XML");
+    hwloc_free_xmlbuffer (topo, buf);
+    hwloc_topology_destroy (topo);
+    return result;
+}
+
+/* Restrict topo to the cpuset of the last package, which moves its
+ * GPUs first in walk order. Return the reloaded topology.
+ */
+static hwloc_topology_t restrict_last_package (hwloc_topology_t topo)
+{
+    int n = hwloc_get_nbobjs_by_type (topo, HWLOC_OBJ_PACKAGE);
+    hwloc_obj_t pkg = hwloc_get_obj_by_type (topo, HWLOC_OBJ_PACKAGE, n - 1);
+    hwloc_cpuset_t set = NULL;
+
+    if (!pkg || !(set = hwloc_bitmap_dup (pkg->cpuset)))
+        BAIL_OUT ("failed to get last package cpuset");
+    if (hwloc_topology_restrict (topo, set, 0) < 0)
+        BAIL_OUT ("hwloc_topology_restrict failed");
+    hwloc_bitmap_free (set);
+    return xml_reload (topo);
+}
+
+static hwloc_topology_t load_labeled (const char *xml,
+                                      int level,
+                                      const char *ids)
+{
+    hwloc_topology_t topo;
+    struct idset *idset = NULL;
+    flux_error_t error;
+
+    if (!(topo = rhwloc_xml_topology_load (xml, RHWLOC_NO_RESTRICT)))
+        BAIL_OUT ("failed to load test topology");
+    if (ids && !(idset = idset_decode (ids)))
+        BAIL_OUT ("idset_decode (%s) failed", ids);
+    if (rhwloc_gpu_label (topo, level, idset, &error) < 0)
+        BAIL_OUT ("rhwloc_gpu_label failed: %s", error.text);
+    idset_destroy (idset);
+    return topo;
+}
+
+void test_gpu_label (void)
+{
+    hwloc_topology_t topo;
+    hwloc_topology_t topo2;
+    struct idset *ids;
+    flux_error_t error;
+    hwloc_obj_t *gpus;
+    int count;
+    char *s;
+    char *xml;
+    struct rlist *rl;
+
+    /* Unlabeled topology: walk order
+     */
+    if (!(topo = rhwloc_xml_topology_load (xml1, RHWLOC_NO_RESTRICT)))
+        BAIL_OUT ("failed to load xml1");
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "unlabeled GPUs are in walk order");
+    topo = restrict_last_package (topo);
+    is (gpu_names (topo), "cuda2 cuda3 cuda0 cuda1",
+        "restricting unlabeled topology reorders GPUs");
+    hwloc_topology_destroy (topo);
+
+    /* Labeled topology keeps its numbering across restrict + export
+     */
+    topo = load_labeled (xml1, 0, NULL);
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "level 0 labels number GPUs in walk order");
+    ok (rhwloc_gpu_label (topo, 0, NULL, &error) < 0 && errno == EEXIST,
+        "rhwloc_gpu_label fails with EEXIST if labels exist: %s",
+        error.text);
+    ok (rhwloc_gpu_label (topo, -1, NULL, &error) < 0 && errno == EINVAL,
+        "rhwloc_gpu_label fails with EINVAL for level < 0");
+    ok (rhwloc_gpu_label (topo, 128, NULL, &error) < 0 && errno == EINVAL,
+        "rhwloc_gpu_label fails with EINVAL for level 128: %s",
+        error.text);
+    topo = restrict_last_package (topo);
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "labeled GPUs keep their order after restrict and XML reload");
+
+    /* Child at level 1 with GPU 3 of the parent
+     */
+    if (!(ids = idset_decode ("3")))
+        BAIL_OUT ("idset_decode failed");
+    if (!(topo2 = topo_dup (topo)))
+        BAIL_OUT ("failed to copy topology");
+    ok (rhwloc_gpu_label (topo2, 1, ids, &error) == 0,
+        "rhwloc_gpu_label level 1 with ids 3 works");
+    topo2 = xml_reload (topo2);
+    is (gpu_names (topo2), "cuda3",
+        "only GPU 3 of the parent is visible, as id 0");
+    s = rhwloc_gpu_idset_string (topo2);
+    is (s, "0", "rhwloc_gpu_idset_string returns 0");
+    free (s);
+    ok (rhwloc_count_type (topo2, "gpu") == 1,
+        "rhwloc_count_type gpu returns 1");
+    hwloc_topology_destroy (topo2);
+    idset_destroy (ids);
+
+    /* Child at level 1 without renumbering keeps parent ids
+     */
+    if (!(topo2 = topo_dup (topo)))
+        BAIL_OUT ("failed to copy topology");
+    ok (rhwloc_gpu_label (topo2, 1, NULL, &error) == 0,
+        "rhwloc_gpu_label level 1 without ids works");
+    is (gpu_names (topo2), "cuda0 cuda1 cuda2 cuda3",
+        "level 1 without ids keeps level 0 numbering");
+    hwloc_topology_destroy (topo2);
+
+    /* ids not in topology
+     */
+    if (!(ids = idset_decode ("4")))
+        BAIL_OUT ("idset_decode failed");
+    if (!(topo2 = topo_dup (topo)))
+        BAIL_OUT ("failed to copy topology");
+    ok (rhwloc_gpu_label (topo2, 1, ids, &error) < 0 && errno == ENOENT,
+        "rhwloc_gpu_label fails with ENOENT for ids not in topology: %s",
+        error.text);
+    hwloc_topology_destroy (topo2);
+    idset_destroy (ids);
+
+    /* Level 2 when level 1 has no labels (older Flux at level 1): the
+     * parent numbering is that of level 0, the closest level with labels,
+     * not walk order of the restricted topology.
+     */
+    if (!(ids = idset_decode ("0")))
+        BAIL_OUT ("idset_decode failed");
+    if (!(topo2 = topo_dup (topo)))
+        BAIL_OUT ("failed to copy topology");
+    ok (rhwloc_gpu_label (topo2, 2, ids, &error) == 0,
+        "rhwloc_gpu_label level 2 without level 1 labels works");
+    is (gpu_names (topo2), "cuda0",
+        "level 2 numbers from level 0 labels when level 1 labels are missing");
+    hwloc_topology_destroy (topo2);
+    idset_destroy (ids);
+
+    /* Labels from a deeper instance, e.g. in XML saved from it and reused
+     * at a lower level, are not overridden.
+     */
+    if (!(topo2 = topo_dup (topo)))
+        BAIL_OUT ("failed to copy topology");
+    gpus = rhwloc_gpu_objects (topo2, &count);
+    if (count != 4)
+        BAIL_OUT ("expected 4 GPUs, got %d", count);
+    for (int i = 0; i < count; i++)
+        hwloc_obj_add_info (gpus[i], "FluxGPU.3", i == 0 ? "0" : "-1");
+    free (gpus);
+    ok (rhwloc_gpu_label (topo2, 1, NULL, &error) < 0 && errno == EEXIST,
+        "rhwloc_gpu_label fails with EEXIST if deeper labels exist: %s",
+        error.text);
+    hwloc_topology_destroy (topo2);
+
+    /* An invalid label at the same level on any GPU is not overridden.
+     */
+    if (!(topo2 = topo_dup (topo)))
+        BAIL_OUT ("failed to copy topology");
+    gpus = rhwloc_gpu_objects (topo2, &count);
+    if (count != 4)
+        BAIL_OUT ("expected 4 GPUs, got %d", count);
+    hwloc_obj_add_info (gpus[3], "FluxGPU.1", "bad");
+    free (gpus);
+    ok (rhwloc_gpu_label (topo2, 1, NULL, &error) < 0 && errno == EEXIST,
+        "rhwloc_gpu_label fails with EEXIST if a GPU has a bad label: %s",
+        error.text);
+    hwloc_topology_destroy (topo2);
+    hwloc_topology_destroy (topo);
+
+    /* Level 2 when no level has labels (older Flux at all levels above):
+     * the parent numbering is walk order of the restricted topology.
+     */
+    if (!(topo = rhwloc_xml_topology_load (xml1, RHWLOC_NO_RESTRICT)))
+        BAIL_OUT ("failed to load xml1");
+    topo = restrict_last_package (topo);
+    if (!(ids = idset_decode ("0")))
+        BAIL_OUT ("idset_decode failed");
+    ok (rhwloc_gpu_label (topo, 2, ids, &error) == 0,
+        "rhwloc_gpu_label level 2 without any labels works");
+    is (gpu_names (topo), "cuda2",
+        "level 2 numbers from walk order when there are no labels");
+    idset_destroy (ids);
+    hwloc_topology_destroy (topo);
+
+    /* rhwloc_gpu_label_xml and rlist_from_hwloc
+     */
+    if (!(ids = idset_decode ("1-2")))
+        BAIL_OUT ("idset_decode failed");
+    xml = rhwloc_gpu_label_xml (xml1, 0, ids, &error);
+    ok (xml != NULL, "rhwloc_gpu_label_xml works");
+    rl = rlist_from_hwloc (0, xml);
+    s = rl ? rlist_dumps (rl) : NULL;
+    is (s, "rank0/core[0-43],gpu[0-1]",
+        "rlist_from_hwloc on labeled XML has 2 GPUs");
+    free (s);
+    rlist_destroy (rl);
+    if (!(topo = rhwloc_xml_topology_load (xml, RHWLOC_NO_RESTRICT)))
+        BAIL_OUT ("failed to load labeled XML");
+    is (gpu_names (topo), "cuda1 cuda2",
+        "labeled XML has GPUs 1-2 as 0-1");
+    hwloc_topology_destroy (topo);
+    free (xml);
+    ok (rhwloc_gpu_label_xml (NULL, 0, NULL, &error) == NULL
+        && errno == EINVAL,
+        "rhwloc_gpu_label_xml with NULL xml fails with EINVAL");
+    idset_destroy (ids);
+
+    /* Missing, invalid, or inconsistent labels fall back to walk order
+     */
+    if (!(topo = rhwloc_xml_topology_load (xml1, RHWLOC_NO_RESTRICT)))
+        BAIL_OUT ("failed to load xml1");
+    gpus = rhwloc_gpu_objects (topo, &count);
+    if (count != 4)
+        BAIL_OUT ("expected 4 GPUs, got %d", count);
+    hwloc_obj_add_info (gpus[2], "FluxGPU.0", "0");
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "partially labeled GPUs are in walk order");
+    hwloc_obj_add_info (gpus[0], "FluxGPU.0", "1");
+    hwloc_obj_add_info (gpus[1], "FluxGPU.0", "2");
+    hwloc_obj_add_info (gpus[3], "FluxGPU.0", "2");
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "GPUs with duplicate labels are in walk order");
+    hwloc_obj_add_info (gpus[0], "FluxGPU.1", "0");
+    hwloc_obj_add_info (gpus[1], "FluxGPU.1", "1");
+    hwloc_obj_add_info (gpus[2], "FluxGPU.1", "7");
+    hwloc_obj_add_info (gpus[3], "FluxGPU.1", "3");
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "GPUs with out of range labels are in walk order");
+    hwloc_obj_add_info (gpus[0], "FluxGPU.2", "none");
+    hwloc_obj_add_info (gpus[1], "FluxGPU.2", "-1");
+    hwloc_obj_add_info (gpus[2], "FluxGPU.2", "-2");
+    hwloc_obj_add_info (gpus[3], "FluxGPU.2", "-1");
+    is (gpu_names (topo), "cuda0 cuda1 cuda2 cuda3",
+        "GPUs with invalid labels are in walk order");
+    free (gpus);
+    hwloc_topology_destroy (topo);
+
+    /* All GPUs labeled -1: no GPUs
+     */
+    if (!(ids = idset_create (0, IDSET_FLAG_AUTOGROW)))
+        BAIL_OUT ("idset_create failed");
+    topo = rhwloc_xml_topology_load (xml1, RHWLOC_NO_RESTRICT);
+    ok (topo && rhwloc_gpu_label (topo, 1, ids, &error) == 0,
+        "rhwloc_gpu_label with empty ids works");
+    gpus = rhwloc_gpu_objects (topo, &count);
+    ok (gpus == NULL && count == 0,
+        "rhwloc_gpu_objects returns no GPUs if all are labeled -1");
+    s = rhwloc_gpu_idset_string (topo);
+    ok (s == NULL, "rhwloc_gpu_idset_string returns NULL");
+    hwloc_topology_destroy (topo);
+    idset_destroy (ids);
+
+    /* Topology without GPUs is left as is
+     */
+    xml = xml_no_gpus ();
+    topo = rhwloc_xml_topology_load (xml, RHWLOC_NO_RESTRICT);
+    ok (topo && rhwloc_gpu_label (topo, 0, NULL, &error) == 0,
+        "rhwloc_gpu_label on topology without GPUs works");
+    hwloc_topology_destroy (topo);
+    free (xml);
+
+    /* Vendor id uses labels: of an NVIDIA and an AMD GPU in walk order,
+     * only the AMD GPU is labeled usable, as id 0.
+     */
+    xml = xml_with_vendors ((const char *[]){ "10de", "1002" });
+    topo = load_labeled (xml, 0, "1");
+    ok (rhwloc_gpu_vendor_id (topo, NULL) == RHWLOC_PCI_VENDOR_AMD,
+        "rhwloc_gpu_vendor_id uses labeled GPUs");
+    hwloc_topology_destroy (topo);
+    free (xml);
+}
+
 
 int main (int ac, char *av[])
 {
@@ -1087,6 +1395,7 @@ int main (int ac, char *av[])
     test_cores_to_cpuset ();
     test_gpu_objects ();
     test_gpu_vendor_id ();
+    test_gpu_label ();
 
     done_testing ();
 }
