@@ -64,11 +64,46 @@ char * rhwloc_core_idset_string (hwloc_topology_t topo,
 hwloc_obj_t rhwloc_osdev_get_pcidev (hwloc_obj_t obj);
 
 /*  Return heap-allocated array of unique compute GPU osdev objects from topo
- *  in hwloc traversal order, one per physical GPU (deduplicated by PCI
- *  ancestor).  Sets *count_out to the number of entries.  Returns NULL with
- *  *count_out == 0 when no GPUs are present.  Caller must free().
+ *  ordered by Flux GPU id (see rhwloc_gpu_label() below), one per physical
+ *  GPU (deduplicated by PCI ancestor).  Sets *count_out to the number of
+ *  entries.  Returns NULL with *count_out == 0 when no GPUs are present.
+ *  Caller must free().
  */
 hwloc_obj_t *rhwloc_gpu_objects (hwloc_topology_t topo, int *count_out);
+
+/*  Add a FluxGPU.<level> info attribute to each GPU in topo, set to the
+ *  GPU id used by the Flux instance at that level, or -1 if the instance
+ *  can't use the GPU. GPUs are first numbered the way the closest
+ *  enclosing instance with labels did, usually the instance at level-1,
+ *  or in walk order if there are no labels, which is how older Flux
+ *  numbers GPUs. If ids is NULL, GPUs keep those ids. Otherwise ids are
+ *  GPU ids in that numbering, and those GPUs are renumbered 0..N-1 in
+ *  order. All other GPUs are labeled -1. Topologies with no GPUs are left
+ *  as is. Labels are never replaced, so fail with EEXIST if any GPU has
+ *  labels at this level or above, e.g. in XML saved from a deeper
+ *  instance. Fail with EINVAL if level < 0 or level is too deep.
+ *
+ *  Labels must be added before the topology is restricted, since
+ *  restricting reorders GPUs.
+ *
+ *  rhwloc_gpu_objects() and all functions using it order GPUs by the
+ *  labels of the highest level on the first GPU, which is the innermost
+ *  instance that added labels, leaving out GPUs labeled -1. They use walk
+ *  order if there are no labels, or if those labels are missing on some
+ *  GPUs or don't number them 0..N-1.
+ */
+int rhwloc_gpu_label (hwloc_topology_t topo,
+                      int level,
+                      const struct idset *ids,
+                      flux_error_t *errp);
+
+/*  As above, but load topology from xml and return labeled XML.
+ *  Caller must free result.
+ */
+char *rhwloc_gpu_label_xml (const char *xml,
+                            int level,
+                            const struct idset *ids,
+                            flux_error_t *errp);
 
 /*  Return idset string for all GPUs in hwloc topology object
  */

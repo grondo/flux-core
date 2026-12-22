@@ -13,6 +13,9 @@
 #endif
 
 #include <stdlib.h>
+#include <stdio.h>
+#include <limits.h>
+#include <errno.h>
 #include <string.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -457,7 +460,10 @@ static int collect_unique_gpus (hwloc_topology_t topo,
     return count;
 }
 
-hwloc_obj_t *rhwloc_gpu_objects (hwloc_topology_t topo, int *count_out)
+/*  Return all unique compute GPUs in topology walk order, or NULL with
+ *  *count_out == 0 if there are none.
+ */
+static hwloc_obj_t *gpu_objects_walk (hwloc_topology_t topo, int *count_out)
 {
     int n_pci;
     int count = 0;
@@ -493,30 +499,265 @@ out:
     return result;
 }
 
+/*  GPU labels are only read and written for levels below this.
+ */
+#define GPU_LABEL_MAX_LEVEL 128
+
+static void gpu_label_name (char *buf, size_t len, int level)
+{
+    snprintf (buf, len, "FluxGPU.%d", level);
+}
+
+/*  Get the FluxGPU.<level> label of a GPU in *idp: its id, or -1 if the
+ *  instance at that level can't use it. Return -1 if the label is missing
+ *  or invalid.
+ */
+static int gpu_label (hwloc_obj_t obj, int level, int *idp)
+{
+    char name[32];
+    const char *val;
+    char *endptr;
+    long id;
+
+    gpu_label_name (name, sizeof (name), level);
+    if (!(val = hwloc_obj_get_info_by_name (obj, name)))
+        return -1;
+    errno = 0;
+    id = strtol (val, &endptr, 10);
+    if (errno != 0 || endptr == val || *endptr != '\0'
+        || id < -1 || id > INT_MAX)
+        return -1;
+    *idp = id;
+    return 0;
+}
+
+/*  Return the highest level below max with a FluxGPU label on gpu, or -1.
+ */
+static int gpu_label_level (hwloc_obj_t gpu, int max)
+{
+    int id;
+
+    for (int i = max - 1; i >= 0; i--) {
+        if (gpu_label (gpu, i, &id) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/*  Reorder gpus[count] in place by their FluxGPU.<level> labels, so the
+ *  array index is the label id, leaving out GPUs labeled -1, and
+ *  return the new count. If level < 0, or the labels are missing or don't
+ *  number the GPUs 0..N-1, leave gpus in walk order (best effort, this is
+ *  how GPUs were numbered before labels existed) and return count.
+ *  Return -1 with errno set on failure.
+ */
+static int gpu_order_by_label (hwloc_obj_t *gpus, int count, int level)
+{
+    hwloc_obj_t *ordered = NULL;
+    int *ids = NULL;
+    int n = 0;
+    int result = count;
+
+    if (level < 0)
+        return count;
+    if (!(ordered = calloc (count, sizeof (*ordered)))
+        || !(ids = calloc (count, sizeof (*ids)))) {
+        result = -1;
+        goto out;
+    }
+    for (int i = 0; i < count; i++) {
+        if (gpu_label (gpus[i], level, &ids[i]) < 0)
+            goto out;
+        if (ids[i] >= 0)
+            n++;
+    }
+    for (int i = 0; i < count; i++) {
+        if (ids[i] < 0)
+            continue;
+        if (ids[i] >= n || ordered[ids[i]])
+            goto out;
+        ordered[ids[i]] = gpus[i];
+    }
+    memcpy (gpus, ordered, n * sizeof (*gpus));
+    result = n;
+out:
+    ERRNO_SAFE_WRAP (free, ordered);
+    ERRNO_SAFE_WRAP (free, ids);
+    return result;
+}
+
+hwloc_obj_t *rhwloc_gpu_objects (hwloc_topology_t topo, int *count_out)
+{
+    hwloc_obj_t *gpus;
+    int count;
+    int level;
+
+    if (!(gpus = gpu_objects_walk (topo, &count)))
+        return NULL;
+    level = gpu_label_level (gpus[0], GPU_LABEL_MAX_LEVEL);
+    if ((count = gpu_order_by_label (gpus, count, level)) <= 0) {
+        ERRNO_SAFE_WRAP (free, gpus);
+        *count_out = 0;
+        if (count == 0)
+            errno = ENODEV;
+        return NULL;
+    }
+    *count_out = count;
+    return gpus;
+}
+
+static int gpu_add_label (hwloc_obj_t obj, int level, int id)
+{
+    char name[32];
+    char val[32];
+
+    gpu_label_name (name, sizeof (name), level);
+    snprintf (val, sizeof (val), "%d", id < 0 ? -1 : id);
+    return hwloc_obj_add_info (obj, name, val);
+}
+
+int rhwloc_gpu_label (hwloc_topology_t topo,
+                      int level,
+                      const struct idset *ids,
+                      flux_error_t *errp)
+{
+    hwloc_obj_t *gpus;
+    hwloc_obj_t *parent = NULL;
+    int count;
+    int parent_level;
+    int nparent;
+    int pos = 0;
+    int id;
+    int rc = -1;
+
+    if (!topo || level < 0) {
+        errprintf (errp, "invalid argument");
+        errno = EINVAL;
+        return -1;
+    }
+    if (level >= GPU_LABEL_MAX_LEVEL) {
+        errprintf (errp,
+                   "instance level %d is too deep for GPU labels (max %d)",
+                   level,
+                   GPU_LABEL_MAX_LEVEL - 1);
+        errno = EINVAL;
+        return -1;
+    }
+    errno = 0;
+    if (!(gpus = gpu_objects_walk (topo, &count))) {
+        if (errno == ENOMEM) {
+            errprintf (errp, "out of memory");
+            return -1;
+        }
+        return 0; // no GPUs, nothing to do
+    }
+    /*  Labels at this level or above, valid or not, can only come from
+     *  XML saved from a deeper instance. Readers would use them instead of
+     *  the labels added here, so refuse to add labels.
+     */
+    for (int i = 0; i < count; i++) {
+        for (int l = level; l < GPU_LABEL_MAX_LEVEL; l++) {
+            char name[32];
+            gpu_label_name (name, sizeof (name), l);
+            if (hwloc_obj_get_info_by_name (gpus[i], name)) {
+                errprintf (errp, "GPUs already have %s labels", name);
+                errno = EEXIST;
+                goto out;
+            }
+        }
+    }
+    /*  Number GPUs the way the closest enclosing instance with labels did,
+     *  usually the instance at level-1. If an older Flux in between added
+     *  no labels, its GPU ids are those of the closest instance with
+     *  labels, unless its resources were constrained, which can't be
+     *  undone here. If no enclosing instance added labels, use walk
+     *  order, which is how older Flux numbers GPUs. Readers use the same
+     *  rule (see rhwloc_gpu_objects()).
+     */
+    if (!(parent = malloc (count * sizeof (*parent)))) {
+        errprintf (errp, "out of memory");
+        goto out;
+    }
+    memcpy (parent, gpus, count * sizeof (*parent));
+    parent_level = gpu_label_level (parent[0], level);
+    if ((nparent = gpu_order_by_label (parent, count, parent_level)) < 0) {
+        errprintf (errp, "out of memory");
+        goto out;
+    }
+    if (ids && idset_count (ids) > 0 && idset_last (ids) >= nparent) {
+        errprintf (errp,
+                   "GPU ids %u not in topology with %d GPUs",
+                   idset_last (ids),
+                   nparent);
+        errno = ENOENT;
+        goto out;
+    }
+    /*  Label GPUs the enclosing instance can use, renumbering those in
+     *  ids 0..N-1 if ids is set, then label the rest -1.
+     */
+    for (int i = 0; i < nparent; i++) {
+        if (ids)
+            id = idset_test (ids, i) ? pos++ : -1;
+        else
+            id = i;
+        if (gpu_add_label (parent[i], level, id) < 0)
+            goto error;
+    }
+    for (int i = 0; i < count; i++) {
+        if (gpu_label (gpus[i], level, &id) < 0
+            && gpu_add_label (gpus[i], level, -1) < 0)
+            goto error;
+    }
+    rc = 0;
+    goto out;
+error:
+    errprintf (errp, "failed to add FluxGPU.%d label", level);
+out:
+    ERRNO_SAFE_WRAP (free, parent);
+    ERRNO_SAFE_WRAP (free, gpus);
+    return rc;
+}
+
+char *rhwloc_gpu_label_xml (const char *xml,
+                            int level,
+                            const struct idset *ids,
+                            flux_error_t *errp)
+{
+    hwloc_topology_t topo;
+    char *result = NULL;
+
+    if (!xml) {
+        errprintf (errp, "invalid argument");
+        errno = EINVAL;
+        return NULL;
+    }
+    if (init_topo_from_xml (&topo, xml, 0) < 0) {
+        errprintf (errp, "failed to load hwloc XML");
+        return NULL;
+    }
+    if (rhwloc_gpu_label (topo, level, ids, errp) < 0)
+        goto out;
+    if (!(result = topo_xml_export (topo)))
+        errprintf (errp, "failed to export hwloc XML");
+out:
+    hwloc_topology_destroy (topo);
+    return result;
+}
+
 static struct idset *rhwloc_gpu_idset (hwloc_topology_t topo)
 {
-    int n_pci;
-    int count = 0;
-    struct gpu_identity *visited = NULL;
+    hwloc_obj_t *gpus;
+    int count;
     struct idset *ids = NULL;
 
-    /* Count total PCI objects to size visited array:
-     */
-    n_pci = hwloc_get_nbobjs_by_type (topo, HWLOC_OBJ_PCI_DEVICE);
-    if (n_pci <= 0 || !(visited = calloc (n_pci, sizeof (*visited))))
+    if (!(gpus = rhwloc_gpu_objects (topo, &count)))
         return NULL;
-
-    /* Count unique GPUs (no need to collect actual objects):
-     */
-    count = collect_unique_gpus (topo, visited, n_pci, NULL, 0);
-    if (count == 0
-        || !(ids = idset_create (0, IDSET_FLAG_AUTOGROW))
+    if (!(ids = idset_create (0, IDSET_FLAG_AUTOGROW))
         || idset_range_set (ids, 0, count - 1) < 0) {
         idset_destroy (ids);
         ids = NULL;
     }
-
-    ERRNO_SAFE_WRAP (free, visited);
+    ERRNO_SAFE_WRAP (free, gpus);
     return ids;
 }
 
