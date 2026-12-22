@@ -192,16 +192,18 @@ test_expect_success 'flux alloc: instance can bootstrap without update-watch RPC
 	test_debug "cat alloc.log" &&
 	grep "falling back to job-info.lookup" alloc.log
 '
+# A subinstance adds its own FluxGPU labels to GPUs, so ignore them.
 test_expect_success 'flux alloc: resource.norestrict works in subinstance' '
 	cat <<-EOF >topo-get.py &&
 	import flux
 	print(flux.Flux().rpc("resource.topo-get").get_str())
 	EOF
 	chmod +x topo-get.py &&
-	flux python ./topo-get.py >topo.expected &&
+	flux python ./topo-get.py | grep -v FluxGPU >topo.expected &&
 	flux alloc -n1 --conf=resource.norestrict=true \
 		flux python ./topo-get.py >topo.out &&
-	test_cmp topo.expected topo.out
+	grep -v FluxGPU topo.out >topo.filtered &&
+	test_cmp topo.expected topo.filtered
 '
 test_expect_success 'flux alloc: flux alloc vi works' '
 	cat <<-'EOF' >input.json &&

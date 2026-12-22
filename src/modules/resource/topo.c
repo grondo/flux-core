@@ -20,11 +20,13 @@
 #if HAVE_CONFIG_H
 #include "config.h"
 #endif
+#include <limits.h>
 #include <jansson.h>
 #include <flux/core.h>
 
 #include "src/common/libidset/idset.h"
 #include "src/common/libutil/errno_safe.h"
+#include "src/common/libutil/errprintf.h"
 #include "src/common/librlist/rhwloc.h"
 #include "src/common/librlist/rlist.h"
 #include "ccan/str/str.h"
@@ -261,12 +263,74 @@ void topo_destroy (struct topo *topo)
     }
 }
 
+/*  Return xml with FluxGPU.<instance-level> labels added to its GPUs, so
+ *  that GPU ids in the XML match this instance's R. If xml came from the
+ *  parent instance and resources are constrained, GPU ids in R were
+ *  renumbered from 0, so renumber this rank's GPUs, given by the
+ *  parent-gpu-ids attribute, the same way.
+ *
+ *  Labels are best effort: on failure, return a copy of xml. Readers then
+ *  number GPUs by any labels from enclosing instances, or in walk order,
+ *  as before labels existed. Log at debug level, since this is expected
+ *  under an older Flux, but warn if the XML has labels from a deeper
+ *  instance, e.g. if it was saved from one and reused.
+ */
+static char *topo_label_gpus (struct resource_ctx *ctx,
+                              const char *xml,
+                              bool parent_xml)
+{
+    const char *s;
+    struct idset *ids = NULL;
+    flux_error_t error;
+    char *endptr;
+    long level;
+    int log_level = LOG_DEBUG;
+    char *result = NULL;
+
+    if (!(s = flux_attr_get (ctx->h, "instance-level"))) {
+        errprintf (&error, "instance-level attribute is not set");
+        goto out;
+    }
+    errno = 0;
+    level = strtol (s, &endptr, 10);
+    if (errno != 0 || *endptr != '\0' || level < 0 || level > INT_MAX) {
+        errprintf (&error, "invalid instance-level %s", s);
+        goto out;
+    }
+    if (parent_xml
+        && (s = flux_attr_get (ctx->h, "constrained-resources"))
+        && streq (s, "1")) {
+        if (!(s = flux_attr_get (ctx->h, "parent-gpu-ids"))) {
+            errprintf (&error, "parent-gpu-ids attribute is not set");
+            goto out;
+        }
+        if (!(ids = idset_decode (s))) {
+            errprintf (&error, "invalid parent-gpu-ids %s", s);
+            goto out;
+        }
+    }
+    if (!(result = rhwloc_gpu_label_xml (xml, level, ids, &error))
+        && errno == EEXIST)
+        log_level = LOG_WARNING;
+out:
+    if (!result) {
+        flux_log (ctx->h,
+                  log_level,
+                  "not labeling GPUs in hwloc XML: %s",
+                  error.text);
+        result = strdup (xml);
+    }
+    idset_destroy (ids);
+    return result;
+}
+
 static char *topo_get_local_xml (struct resource_ctx *ctx,
                                  struct resource_config *config)
 {
     flux_t *parent_h;
     flux_future_t *f = NULL;
     char *result = NULL;
+    char *labeled = NULL;
     const char *xml;
 
     errno = 0;
@@ -279,6 +343,7 @@ static char *topo_get_local_xml (struct resource_ctx *ctx,
                            0))
         || flux_rpc_get (f, &xml) < 0) {
         rhwloc_flags_t flags = config->norestrict ? RHWLOC_NO_RESTRICT : 0;
+        char *local;
         /*  ENOENT just means there is no parent instance.
          *  No need for an error.
          */
@@ -287,21 +352,30 @@ static char *topo_get_local_xml (struct resource_ctx *ctx,
                       LOG_DEBUG,
                       "resource.topo-get to parent failed: %s",
                       strerror (errno));
-        result = rhwloc_local_topology_xml (flags);
+        if ((local = rhwloc_local_topology_xml (flags))) {
+            result = topo_label_gpus (ctx, local, false);
+            free (local);
+        }
         goto out;
     }
     flux_log (ctx->h,
               LOG_INFO,
               "retrieved local hwloc XML from parent (norestrict=%s)",
               config->norestrict ? "true" : "false");
+    /*  Label GPUs before restricting, since restricting reorders them.
+     */
+    if (!(labeled = topo_label_gpus (ctx, xml, true)))
+        goto out;
     if (config->norestrict) {
-        result = strdup (xml);
+        result = labeled;
+        labeled = NULL;
         goto out;
     }
     /*  restrict topology to current CPU binding
      */
-    result = rhwloc_topology_xml_restrict (xml);
+    result = rhwloc_topology_xml_restrict (labeled);
 out:
+    free (labeled);
     flux_future_destroy (f);
     resource_parent_handle_close (ctx);
     return result;
