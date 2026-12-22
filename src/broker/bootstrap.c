@@ -139,6 +139,22 @@ static int setattr_constrained_resources (struct bootstrap *boot,
     return rc;
 }
 
+/* Set parent-gpu-ids from flux.parent-gpu-ids, which the enclosing
+ * instance's job shell publishes under constrained resources.  Leave it
+ * unset if the key is missing, e.g. under an older Flux.
+ */
+static int setattr_parent_gpu_ids (struct bootstrap *boot, flux_error_t *errp)
+{
+    char *val;
+    int rc = 0;
+
+    if ((val = lookup (boot->upmi, "flux.parent-gpu-ids"))) {
+        rc = setattr (boot->ctx->attrs, "parent-gpu-ids", val, errp);
+        free (val);
+    }
+    return rc;
+}
+
 /* Return true if TOML config or a legacy environment variable provides
  * tbon.interface-hint.  Both take precedence over the value inherited from
  * the enclosing instance, and are applied later by the overlay.
@@ -230,6 +246,9 @@ static int bootstrap_setattrs_early (struct bootstrap *boot,
     }
 
     if (setattr_constrained_resources (boot, errp) < 0)
+        return -1;
+
+    if (boot->under_flux && setattr_parent_gpu_ids (boot, errp) < 0)
         return -1;
 
     if (setattr_broker_mapping (boot, errp) < 0)
